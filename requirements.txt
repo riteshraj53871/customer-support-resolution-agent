@@ -1,0 +1,25 @@
+
+# API
+fastapi
+uvicorn[standard]
+pydantic>=2
+pydantic-settings
+httpx
+
+# Database
+sqlalchemy>=2
+alembic
+psycopg[binary,pool]
+pgvector
+
+# Agents / LLM
+langgraph
+langgraph-checkpoint-postgres
+langchain-groq
+
+# Embeddings (Hugging Face, runs locally)
+sentence-transformers
+
+# Dev
+pytest
+ruff
