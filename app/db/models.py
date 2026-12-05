@@ -111,3 +111,27 @@ class Ticket(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+
+
+class RefundOperation(Base):
+    """Refund accounting lives here, NOT in workflow checkpoints."""
+
+    __tablename__ = "refund_operations"
+    __table_args__ = (
+        CheckConstraint("amount_minor > 0", name="amount_positive"),
+        CheckConstraint(
+            "status IN ('pending','submitted','processing','succeeded','failed','unknown')",
+            name="status_valid",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    order_id: Mapped[int] = mapped_column(ForeignKey("orders.id"), index=True)
+    amount_minor: Mapped[int] = mapped_column(BigInteger)
+    # Unique: the database itself rejects a duplicate refund operation.
+    idempotency_key: Mapped[str] = mapped_column(Text, unique=True)
+    provider_reference: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(Text, default="pending")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
