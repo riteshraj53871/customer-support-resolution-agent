@@ -1,18 +1,22 @@
 
-from pathlib import Path
-
 from pydantic_settings import BaseSettings, SettingsConfigDict
-
-_ENV_FILE = Path(__file__).resolve().parent.parent / ".env"
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=_ENV_FILE, extra="ignore")
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     database_url: str = "postgresql+psycopg://support:support@localhost:5432/support"
 
     # Auth: secret used to sign and verify login tokens. Never commit the real value.
     jwt_secret: str = ""
+
+    # External services (mock services in development)
+    payment_base_url: str = "http://localhost:9001"
+    payment_timeout_seconds: float = 5.0
+    shipping_base_url: str = "http://localhost:9002"
+    shipping_timeout_seconds: float = 3.0
+    ticketing_base_url: str = "http://localhost:9003"
+    ticketing_timeout_seconds: float = 3.0
 
     # LLM (Groq). Pin the model name so eval results are reproducible.
     groq_api_key: str = ""
