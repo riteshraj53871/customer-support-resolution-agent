@@ -6,6 +6,7 @@ from sqlalchemy import engine_from_config, pool
 
 from app.config import settings
 from app.db import models  # noqa: F401  (importing registers tables on Base.metadata)
+from app.db import policy_models  # noqa: F401
 from app.db.base import Base
 
 config = context.config
