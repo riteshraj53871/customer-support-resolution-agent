@@ -32,6 +32,12 @@ class EligibilityResult:
     message: str
 
 
+def refundable_balance_minor(f: RefundFacts) -> int:
+    """Amount still refundable after succeeded AND in-flight refunds.
+    The single place this is computed, so tools and rules can never disagree."""
+    return max(0, f.paid_amount_minor - f.succeeded_refund_minor - f.in_flight_refund_minor)
+
+
 def _no(reason: str, message: str) -> EligibilityResult:
     return EligibilityResult(Decision.INELIGIBLE, reason, 0, message)
 
@@ -52,8 +58,7 @@ def check_refund_eligibility(f: RefundFacts) -> EligibilityResult:
     if f.inspection_status != "passed":
         return _no("INSPECTION_PENDING", "Inspection of the returned item is not complete.")
 
-    committed = f.succeeded_refund_minor + f.in_flight_refund_minor
-    refundable = max(0, f.paid_amount_minor - committed)
+    refundable = refundable_balance_minor(f)
     if refundable == 0:
         if f.in_flight_refund_minor > 0:
             return _no("ALREADY_PROCESSING", "A refund for this order is already in progress.")
