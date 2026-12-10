@@ -1,4 +1,3 @@
-
 from collections.abc import Sequence
 from functools import lru_cache
 from typing import Protocol
@@ -26,7 +25,9 @@ class SentenceTransformerEmbedder:
             from sentence_transformers import SentenceTransformer
 
             model = SentenceTransformer(self.model_name)
-            actual = model.get_sentence_embedding_dimension()
+            # Newer sentence-transformers renamed this method; support both.
+            get_dim = getattr(model, "get_embedding_dimension", None) or model.get_sentence_embedding_dimension
+            actual = get_dim()
             if actual != self.dim:
                 raise ValueError(
                     f"{self.model_name} produces {actual}-dim vectors but EMBEDDING_DIM={self.dim}. "
