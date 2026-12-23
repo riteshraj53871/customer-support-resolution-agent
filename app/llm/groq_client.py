@@ -35,6 +35,7 @@ class GroqClient:
         timeout: float = 60.0,
         max_retries: int = 3,
         max_completion_tokens: int = 3000,
+        debug: bool = False,
         http: httpx.Client | None = None,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
@@ -52,6 +53,9 @@ class GroqClient:
         self._sleep = sleep
         self.max_retries = max_retries
         self.max_completion_tokens = max_completion_tokens
+        # debug=True keeps the provider's failed_generation (may contain customer text).
+        # Use it only on synthetic data while diagnosing.
+        self.debug = debug
 
     # public
     def chat(self, messages: list[dict], tools: list[dict] | None = None) -> ChatResponse:
@@ -77,7 +81,7 @@ class GroqClient:
             else:
                 if resp.status_code == 200:
                     return self._parse(resp)
-                code, message = self._error_info(resp)
+                code, message, generated = self._error_info(resp)
                 if resp.status_code == 429:
                     last = LLMRateLimited(f"Rate limited: {message}")
                     retry_after = resp.headers.get("Retry-After")
@@ -91,7 +95,9 @@ class GroqClient:
                 elif resp.status_code in (401, 403):
                     raise LLMAuthError(f"The provider rejected the API key (HTTP {resp.status_code}).")
                 else:
-                    raise LLMBadRequest(message, code)  # our request or the model's output was bad
+                    raise LLMBadRequest(
+                        message, code, detail=generated if self.debug else None, generated=generated
+                    )
             if attempt < self.max_retries:
                 self._sleep(min(delay, MAX_WAIT_SECONDS))
         assert last is not None
@@ -99,12 +105,17 @@ class GroqClient:
 
     #helpers
     @staticmethod
-    def _error_info(resp: httpx.Response) -> tuple[str | None, str]:
+    def _error_info(resp: httpx.Response) -> tuple[str | None, str, str | None]:
         try:
             err = resp.json().get("error", {})
-            return err.get("code"), str(err.get("message", ""))[:300]
+            generated = err.get("failed_generation")
+            return (
+                err.get("code"),
+                str(err.get("message", ""))[:300],
+                str(generated)[:20000] if generated else None,
+            )
         except (ValueError, AttributeError):
-            return None, f"HTTP {resp.status_code}"
+            return None, f"HTTP {resp.status_code}", None
 
     @staticmethod
     def _parse(resp: httpx.Response) -> ChatResponse:

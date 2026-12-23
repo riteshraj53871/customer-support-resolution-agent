@@ -41,6 +41,9 @@ def main(argv: list[str] | None = None, llm: LLMClient | None = None) -> None:
     parser.add_argument("--message")
     parser.add_argument("--customer", default="asha@example.com")
     parser.add_argument("--show-messages", action="store_true", help="dump the full conversation")
+    parser.add_argument("--model", help="override GROQ_MODEL for this run (to compare models)")
+    parser.add_argument("--debug-llm", action="store_true",
+                        help="show the provider's failed_generation on model errors (synthetic data only)")
     args = parser.parse_args(argv)
 
     order_id, category, message = SCENARIOS.get(args.scenario or "refund")
@@ -51,9 +54,10 @@ def main(argv: list[str] | None = None, llm: LLMClient | None = None) -> None:
 
     if llm is None:
         from app.llm.groq_client import GroqClient
+        from app.agents.wiring import investigation_llm
 
         try:
-            llm = GroqClient()
+            llm = investigation_llm(GroqClient(model=args.model, debug=args.debug_llm))
         except LLMError as exc:
             sys.exit(f"Cannot start: {exc}")
 
@@ -64,7 +68,8 @@ def main(argv: list[str] | None = None, llm: LLMClient | None = None) -> None:
         ctx = make_context(session, who.id)
 
         print(f"Customer message: {message}")
-        print(f"Linked order id : {order_id}\n")
+        print(f"Linked order id : {order_id}")
+        print(f"Model           : {getattr(llm, 'model', 'scripted')}\n")
         out = run_investigation(llm, ctx, ticket_id=0, category=category, order_id=order_id, message=message)
 
         print("--- what the model did ---")
@@ -74,12 +79,24 @@ def main(argv: list[str] | None = None, llm: LLMClient | None = None) -> None:
             elif e["type"] == "tool":
                 verdict = "ok" if e["success"] else f"FAILED {e['error_code']}"
                 print(f"        {e['name']}({e['arguments']}) -> {verdict}")
+            elif e["type"] == "submit":
+                verdict = "accepted" if e["accepted"] else f"REJECTED {e['problems']}"
+                print(f"        submit -> {verdict}")
+            elif e["type"] == "recovered":
+                verdict = "accepted" if e["accepted"] else "rejected (feedback sent to the model)"
+                print(f"        RECOVERED the answer from a mislabelled call -> {verdict}")
             elif e["type"] == "repair":
                 print(f"        REPAIR requested: {e['problems']}")
             elif e["type"] == "model_error":
-                print(f"        MODEL ERROR: {e['code']}")
+                print(f"        MODEL ERROR: {e['code']} | {e.get('message', '')}")
+                if e.get("detail"):
+                    print(f"          what the model produced: {e['detail']}")
 
-        print(f"\nstatus: {out.status} | steps: {out.steps} | total tokens: {out.total_tokens}")
+        errors = sum(1 for e in out.events if e["type"] == "model_error")
+        repairs = sum(1 for e in out.events if e["type"] == "repair")
+        print(f"\nstatus: {out.status} | steps: {out.steps} | total tokens: {out.total_tokens}"
+              f" | model errors: {errors} | repairs: {repairs}"
+              f" | recovered: {getattr(llm, 'recovered', 0)}")
         if out.summary:
             print("\n--- validated evidence summary ---")
             print(out.summary.model_dump_json(indent=2))

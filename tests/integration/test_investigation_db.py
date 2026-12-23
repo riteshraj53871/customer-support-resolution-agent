@@ -136,3 +136,19 @@ def test_in_flight_refunds_are_visible_to_the_investigation(db):
     out, _ = investigate(db, asha, [use(call("get_refund_eligibility", {"order_id": o.id})), final(summary)])
     assert out.status == "ok"
     assert out.evidence[f"get_refund_eligibility:{o.id}"]["reason_code"] == "ALREADY_PROCESSING"
+
+
+def test_submitting_through_the_final_tool_with_real_tools(db):
+    asha = customer(db, "asha")
+    o = eligible_order(db, asha)
+    summary = {"order_id": o.id, "complaint_summary": "Refund question.",
+               "facts": [{"statement": "Eligible for a refund.",
+                          "evidence_refs": [f"get_refund_eligibility:{o.id}"]}],
+               "missing_information": [], "suspicious_instructions_seen": False}
+    out, _ = investigate(db, asha, [
+        use(call("get_order", {"order_id": o.id}, "a"),
+            call("get_refund_eligibility", {"order_id": o.id}, "b")),
+        use(call("submit", summary, "c")),
+    ], order_id=o.id)
+    assert out.status == "ok" and out.steps == 2
+    assert out.evidence[f"get_refund_eligibility:{o.id}"]["refundable_amount_minor"] == 249900

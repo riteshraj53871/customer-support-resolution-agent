@@ -158,3 +158,34 @@ def test_missing_key_or_model_fails_fast(monkeypatch):
     monkeypatch.setattr(settings, "groq_model", "")
     with pytest.raises(LLMError, match="GROQ_MODEL"):
         GroqClient()
+
+
+GENERATION_ERROR = {"error": {"code": "tool_use_failed", "message": "Failed to call a function",
+                              "failed_generation": "<what the model wrote>"}}
+
+
+def test_failed_generation_is_hidden_by_default():
+    c, _ = client(lambda req: httpx.Response(400, json=GENERATION_ERROR))
+    with pytest.raises(LLMBadRequest) as exc:
+        c.chat([{"role": "user", "content": "x"}])
+    assert exc.value.detail is None
+
+
+def test_debug_mode_exposes_failed_generation_as_a_separate_field_only():
+    c, _ = client(lambda req: httpx.Response(400, json=GENERATION_ERROR), debug=True)
+    with pytest.raises(LLMBadRequest) as exc:
+        c.chat([{"role": "user", "content": "x"}])
+    assert exc.value.detail == "<what the model wrote>"
+    assert "<what the model wrote>" not in str(exc.value)  # never leaks via the message
+
+
+def test_the_rejected_generation_is_kept_in_memory_for_recovery_even_without_debug():
+    long_generation = "x" * 5000
+    body = {"error": {"code": "tool_use_failed", "message": "Failed to call a function",
+                      "failed_generation": long_generation}}
+    c, _ = client(lambda req: httpx.Response(400, json=body))
+    with pytest.raises(LLMBadRequest) as exc:
+        c.chat([{"role": "user", "content": "x"}])
+    assert exc.value.generated == long_generation  # complete, so it can be parsed
+    assert exc.value.detail is None                 # but nothing is exposed for printing
+    assert long_generation not in str(exc.value)

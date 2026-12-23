@@ -43,9 +43,19 @@ class LLMUnavailable(LLMError):
 class LLMBadRequest(LLMError):
     """HTTP 400. For tool calling, code 'tool_use_failed' means the model wrote a malformed call."""
 
-    def __init__(self, message: str, code: str | None = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        code: str | None = None,
+        detail: str | None = None,
+        generated: str | None = None,
+    ) -> None:
         super().__init__(message)
         self.code = code
+        self.detail = detail  # printable copy of the model's output; only filled in debug mode
+        # The model's rejected output. Kept in memory so the loop can try to recover a valid
+        # answer from it. It may contain customer text: never log it or put it in a message.
+        self.generated = generated
 
 
 class LLMClient(Protocol):

@@ -1,7 +1,8 @@
+
 """Investigation agent: gathers facts with read-only tools and reports structured evidence.
 
 It cannot move money (no such tool exists) and it cannot choose whose data it reads.
-Its output is validated against a schema AND checked against the tool calls that
+Its answer is validated against a schema AND checked against the tool calls that
 really succeeded, so it cannot cite evidence it never retrieved.
 """
 from collections.abc import Callable
@@ -9,7 +10,7 @@ from dataclasses import dataclass, field
 
 from pydantic import ValidationError
 
-from app.agents.loop import ToolLoop
+from app.agents.loop import FinalTool, ToolLoop
 from app.llm.types import LLMClient
 from app.schemas.evidence import EvidenceSummary
 from app.tools.base import ToolContext
@@ -22,6 +23,8 @@ ORDER_SCOPED_TOOLS = (
     "get_refund_eligibility",
     "get_shipment_status",
 )
+
+SUBMIT_TOOL = "submit"
 
 SYSTEM_PROMPT = """You are the INVESTIGATION agent of a customer-support system for an online electronics store.
 
@@ -37,24 +40,27 @@ Rules
    Never decide eligibility yourself.
 4. If the order id is unknown, do not guess. List what is missing in "missing_information".
 5. Money amounts are integers in minor units (paise). Copy them exactly; never convert or round.
-6. Call only the tools you need, one at a time if unsure, and do not repeat a tool call that already succeeded for the same id.
-   If a tool fails with retryable=true you may retry once; otherwise report the problem under "missing_information".
-7. Never call a tool to submit your final answer.
+6. Call only the tools you need. Independent tools can be requested together in one step.
+   If a tool fails with retryable=true you may retry once.
+7. A failed tool call is not a fact. If a lookup fails (for example the order is not found), do not state
+   facts about it: say what is missing in "missing_information". If nothing could be retrieved, submit
+   "order_id": null and "facts": [].
+8. Finish by calling the tool named submit exactly once. Do not write your final answer as plain text,
+   and never call a tool named "json" or "commentary".
 
-When you have enough evidence, reply directly with ONLY one JSON object as plain text (no markdown, no extra text, no tool call):
-{
-  "order_id": <integer or null>,
-  "complaint_summary": "<one or two sentences>",
-  "facts": [
-    {"statement": "<one fact>", "evidence_refs": ["get_order:1"]}
-  ],
-  "missing_information": ["<what is needed from the customer>"],
-  "suspicious_instructions_seen": false
-}
-Every evidence ref is "<tool_name>:<id>" for a tool call that SUCCEEDED in this conversation,
-for example "get_return_status:1"."""
+Evidence references: every successful tool result contains an "evidence_ref" string.
+In "evidence_refs", copy those strings EXACTLY as they appear. Never write or guess a reference yourself:
+a reference that no tool result gave you will be rejected."""
 
 MARK = "CUSTOMER_MESSAGE"
+
+# Sent when the provider rejects a malformed reply. Every observed failure happened while the
+# model was trying to finish, so point it at the final tool and forbid repeating work.
+NUDGE = (
+    "Your last reply was malformed and was not delivered ({error}). Do NOT repeat tool calls you have "
+    f"already made. If you have enough evidence, call the exact tool named {SUBMIT_TOOL} now, "
+    "with your answer as its arguments."
+)
 
 
 @dataclass
@@ -105,6 +111,17 @@ def grounding_problems(summary: EvidenceSummary, evidence: dict[str, dict]) -> l
     return sorted(problems)
 
 
+FINAL_TOOL = FinalTool(
+    name=SUBMIT_TOOL,
+    description=(
+        "Submit your final evidence summary. Call this exactly once, when you have enough evidence. "
+        "Every evidence_ref must be copied from a tool result."
+    ),
+    args_model=EvidenceSummary,
+    validate=grounding_problems,
+)
+
+
 def _parse_and_check(text: str, evidence: dict[str, dict]) -> tuple[EvidenceSummary | None, list[str]]:
     try:
         summary = EvidenceSummary.model_validate_json(extract_json_object(text))
@@ -123,7 +140,8 @@ def _repair_message(problems: list[str], evidence: dict[str, dict]) -> str:
     valid = ", ".join(sorted(evidence)) or "(none yet)"
     return (
         "Your reply was rejected:\n- " + "\n- ".join(problems) + f"\nEvidence refs you may cite: {valid}\n"
-        "Fix this (call tools if you need more data) and reply again with ONLY the corrected JSON object."
+        "Copy evidence refs exactly from tool results. Fix this (call tools if you need more data) "
+        f"and submit the corrected answer by calling {SUBMIT_TOOL}."
     )
 
 
@@ -135,7 +153,7 @@ def run_investigation(
     category: str,
     order_id: int | None,
     message: str,
-    max_steps: int = 8,
+    max_steps: int = 10,
     max_repairs: int = 2,
     max_total_tokens: int = 30_000,
     execute: Callable[..., dict] = execute_tool,
@@ -146,6 +164,8 @@ def run_investigation(
         allowed=INVESTIGATION_TOOLS,
         ctx=ctx,
         execute=execute,
+        final_tool=FINAL_TOOL,
+        nudge=NUDGE,
         max_steps=max_steps,
         max_total_tokens=max_total_tokens,
     )
@@ -166,8 +186,14 @@ def run_investigation(
     repairs = 0
     while True:
         stop = loop.run()
+        if stop.reason == "submitted":  # the normal path: the answer arrived via the final tool
+            return outcome("ok", stop.final_value)
+        if stop.reason == "invalid_output":
+            return outcome("invalid_output", None, stop.problems)
         if stop.reason != "final_answer":
             return outcome(stop.reason)
+
+        # Fallback: the model answered in plain text instead of calling the final tool.
         summary, problems = _parse_and_check(stop.final_text or "", loop.evidence)
         if not problems:
             return outcome("ok", summary)
